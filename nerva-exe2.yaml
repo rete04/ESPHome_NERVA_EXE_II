@@ -1,0 +1,431 @@
+# Nerva Exe II -> Home Assistant (ESP32 + ESPHome)
+# Protocollo ricavato dal codice dell'app Nerva (uni.UNIACBAD57) e dai log BLE.
+#
+# Da aggiungere in secrets.yaml:
+#   nerva_vin: "IL_TUO_VIN_DI_17_CARATTERI"
+#   nerva_passkey: 123456        # password Bluetooth di 6 cifre dello scooter (PIN di abbinamento)
+#
+# L'app interroga lo scooter ogni 6 secondi con un pacchetto da 30 byte:
+#   53 5A 48 59 01 | 1E | 00 00 00 | 46 | VIN (17 caratteri ASCII) | 01 02 | CRC
+#   (01 02 = codice modello EXE II; CRC = somma dei byte precedenti mod 256)
+# e lo scooter risponde con un pacchetto di stato da 139 byte (tipo 0x02).
+
+substitutions:
+  vin: !secret nerva_vin
+  # Caratteristica di scrittura: FFF2 (confermata dalla tabella GATT nel bug report:
+  # servizio FFF0 con FFF1 = lettura+notifica e FFF2 = lettura+scrittura).
+  write_char: "FFF2"
+
+esphome:
+  name: nerva-exe2
+  friendly_name: Nerva Exe II
+  # Versione del progetto: compare nel log all'avvio e in Home Assistant (info dispositivo),
+  # così si capisce subito quale versione del file è installata.
+  project:
+    name: "marco.nerva_exe2"
+    version: "1.5"
+  on_boot:
+    priority: 600
+    then:
+      - logger.log: "Nerva firmware 1.5 (cifratura BLE automatica)"
+
+esp32:
+  board: esp32dev
+  framework:
+    type: esp-idf
+
+logger:
+  level: VERBOSE   # il livello globale deve essere almeno quanto il più dettagliato dei singoli
+  logs:
+    # Dettaglio della connessione BLE (servizi, notifiche, scritture, sicurezza)
+    esp32_ble_client: VERBOSE
+    ble_client: VERBOSE
+    ble_sensor: VERBOSE
+    # Il resto resta a DEBUG per non riempire il log
+    esp32_ble: DEBUG
+    esp32_ble_tracker: DEBUG
+    api: DEBUG
+    wifi: DEBUG
+    mdns: DEBUG
+    sensor: DEBUG
+
+api:
+  encryption:
+    key: !secret api_key
+
+ota:
+  - platform: esphome
+    encryption:   # usa la stessa chiave dell'API; rifiuta gli upload in chiaro
+
+wifi:
+  ssid: !secret wifi_ssid
+  password: !secret wifi_password
+  manual_ip:
+    static_ip: 192.168.1.47
+    gateway: 192.168.1.1
+    subnet: 255.255.255.0
+    dns1: 192.168.1.1
+    dns2: 8.8.8.8
+
+esp32_ble:
+  # Lo scooter chiede subito la sicurezza (Security Request) e l'abbinamento richiede
+  # la password Bluetooth a 6 cifre: l'ESP32 la fornisce come "tastiera" (vedi ble_client).
+  io_capability: keyboard_only
+  auth_req_mode: bond_mitm
+
+esp32_ble_tracker:
+
+ble_client:
+  - mac_address: "C0:D6:3C:59:B2:61"
+    id: nerva
+    on_passkey_request:
+      then:
+        - logger.log: "Lo scooter chiede la password Bluetooth: la invio"
+        - ble_client.passkey_reply:
+            id: nerva
+            passkey: !secret nerva_passkey
+    on_connect:
+      then:
+        - binary_sensor.template.publish:
+            id: nerva_connesso
+            state: true
+        # Lo scooter non chiede più la sicurezza dopo il primo abbinamento: la avvia l'ESP32
+        - delay: 1s
+        - lambda: |-
+            esp_bd_addr_t bda = {0xC0, 0xD6, 0x3C, 0x59, 0xB2, 0x61};
+            esp_err_t r = esp_ble_set_encryption(bda, ESP_BLE_SEC_ENCRYPT_MITM);
+            id(last_enc_ms) = millis();
+            ESP_LOGI("nerva", "Cifratura automatica alla connessione -> %d", (int) r);
+    on_disconnect:
+      then:
+        - lambda: 'id(rx_buf).clear();'
+        - binary_sensor.template.publish:
+            id: nerva_connesso
+            state: false
+
+globals:
+  # Buffer di ricostruzione: le notifiche possono arrivare spezzate o unite
+  - id: rx_buf
+    type: std::vector<uint8_t>
+  - id: frame_validi
+    type: int
+    initial_value: '0'
+  # Istante (millis) dell'ultimo pacchetto valido e dell'ultima richiesta di cifratura
+  - id: last_rx_ms
+    type: uint32_t
+    initial_value: '0'
+  - id: last_enc_ms
+    type: uint32_t
+    initial_value: '0'
+
+# Richiesta di stato, come fa l'app: un pacchetto ogni 6 secondi
+interval:
+  - interval: 6s
+    then:
+      - if:
+          condition:
+            binary_sensor.is_on: nerva_connesso
+          then:
+            # Se per 20 secondi non arriva nessun pacchetto valido, richiede di nuovo la cifratura
+            - lambda: |-
+                uint32_t now = millis();
+                if (now - id(last_rx_ms) > 20000 && now - id(last_enc_ms) > 20000) {
+                  esp_bd_addr_t bda = {0xC0, 0xD6, 0x3C, 0x59, 0xB2, 0x61};
+                  esp_err_t r = esp_ble_set_encryption(bda, ESP_BLE_SEC_ENCRYPT_MITM);
+                  id(last_enc_ms) = now;
+                  ESP_LOGI("nerva", "Nessun dato da 20 s: richiedo la cifratura -> %d", (int) r);
+                }
+            - ble_client.ble_write:
+                id: nerva
+                service_uuid: 'FFF0'
+                characteristic_uuid: '${write_char}'
+                value: !lambda |-
+                  std::vector<uint8_t> p = {0x53, 0x5A, 0x48, 0x59, 0x01, 0x1E, 0x00, 0x00, 0x00, 0x46};
+                  const std::string vin = "${vin}";
+                  for (char c : vin) p.push_back((uint8_t) c);
+                  p.push_back(0x01);   // codice modello EXE II
+                  p.push_back(0x02);
+                  uint8_t sum = 0;
+                  for (auto b : p) sum += b;
+                  p.push_back(sum);    // checksum
+                  ESP_LOGD("nerva", "TX %d byte: %s", (int) p.size(), format_hex_pretty(p).c_str());
+                  return p;
+
+# Pulsanti di prova per l'abbinamento (compaiono in Home Assistant)
+button:
+  # Chiede esplicitamente di cifrare il collegamento con le chiavi già salvate.
+  # Se mancano, parte un nuovo abbinamento (lo scooter chiederà la password Bluetooth).
+  - platform: template
+    name: "Avvia cifratura BLE"
+    entity_category: diagnostic
+    on_press:
+      - lambda: |-
+          esp_bd_addr_t bda = {0xC0, 0xD6, 0x3C, 0x59, 0xB2, 0x61};
+          esp_err_t r = esp_ble_set_encryption(bda, ESP_BLE_SEC_ENCRYPT_MITM);
+          ESP_LOGI("nerva", "esp_ble_set_encryption -> %d", (int) r);
+  # Cancella dall'ESP32 le chiavi dell'abbinamento con lo scooter.
+  - platform: template
+    name: "Dimentica abbinamento ESP32"
+    entity_category: diagnostic
+    on_press:
+      - ble_client.remove_bond:
+          id: nerva
+
+# Interruttore per liberare la connessione BLE quando vuoi usare l'app Nerva
+switch:
+  - platform: ble_client
+    ble_client_id: nerva
+    name: "Connessione BLE"
+
+binary_sensor:
+  - platform: template
+    id: nerva_connesso
+    name: "Connesso"
+    device_class: connectivity
+
+  - platform: template
+    id: nerva_in_carica
+    name: "In carica"
+    device_class: battery_charging
+
+  - platform: template
+    id: nerva_guasto
+    name: "Guasto"
+    device_class: problem
+
+sensor:
+  # ---- Ricevitore: sottoscrive le notifiche di FFF1 e decodifica i pacchetti ----
+  - platform: ble_client
+    ble_client_id: nerva
+    id: nerva_rx
+    name: "Pacchetti validi"
+    type: characteristic
+    service_uuid: 'FFF0'
+    characteristic_uuid: 'FFF1'
+    notify: true
+    update_interval: never   # niente letture periodiche: pubblica solo alle notifiche
+    entity_category: diagnostic
+    state_class: total_increasing
+    accuracy_decimals: 0
+    lambda: |-
+      ESP_LOGD("nerva", "RX %d byte: %s", (int) x.size(), format_hex_pretty(x).c_str());
+      auto &b = id(rx_buf);
+      b.insert(b.end(), x.begin(), x.end());
+      if (b.size() > 700) b.clear();   // sicurezza contro buffer fuori controllo
+      while (b.size() >= 6) {
+        // cerca l'intestazione "SZHY"
+        if (!(b[0] == 'S' && b[1] == 'Z' && b[2] == 'H' && b[3] == 'Y')) {
+          b.erase(b.begin());
+          continue;
+        }
+        size_t len = b[5];             // byte 5 = lunghezza totale del pacchetto
+        if (len < 8) { b.erase(b.begin()); continue; }
+        if (b.size() < len) break;     // pacchetto incompleto: aspetta altri dati
+        uint8_t sum = 0;
+        for (size_t i = 0; i < len - 1; i++) sum += b[i];
+        if (sum == b[len - 1]) {       // checksum = somma byte precedenti mod 256
+          id(frame_validi)++;
+          id(last_rx_ms) = millis();
+          // Pacchetto di stato: tipo 0x02, lunghezza 139
+          if (b[4] == 0x02 && len == 139) {
+            // Offset e formule ricavati dal codice dell'app Nerva (pagina EXE II)
+            float corrente = (uint16_t)(b[28] | (b[29] << 8)) / 10.0f - 300.0f;
+            id(nerva_t_mcu).publish_state((int) b[10] - 40);
+            id(nerva_t_motore).publish_state((int) b[11] - 40);
+            id(nerva_velocita).publish_state(b[12]);
+            id(nerva_potenza).publish_state(b[14] / 10.0f);
+            id(nerva_t_batteria).publish_state((int) b[15] - 40);
+            id(nerva_t_vcu).publish_state((int) b[16] - 40);
+            id(nerva_t_veicolo).publish_state((int) b[17] - 40);
+            id(nerva_lim_scarica).publish_state((uint16_t)(b[20] | (b[21] << 8)) / 10.0f);
+            id(nerva_soc).publish_state(b[24]);
+            id(nerva_soh).publish_state(b[25]);
+            id(nerva_lim_carica).publish_state((uint16_t)(b[26] | (b[27] << 8)) / 10.0f);
+            id(nerva_corrente).publish_state(corrente);
+            id(nerva_km_totali).publish_state((uint32_t)(b[30] | (b[31] << 8) | (b[32] << 16)) / 10.0f);
+            id(nerva_autonomia).publish_state((uint16_t)(b[33] | (b[34] << 8)) / 10.0f);
+            id(nerva_consumo_20km).publish_state(b[35] / 10.0f);
+            id(nerva_consumo_medio).publish_state(b[36] / 10.0f);
+            // Bit di guasto (VCU, MCU, display, DCDC, OBC, ABS, BMS)
+            id(nerva_guasto).publish_state((b[37] & 0x7F) != 0);
+            // Derivato da me: corrente negativa = in carica
+            id(nerva_in_carica).publish_state(corrente < -1.0f);
+          }
+        } else {
+          ESP_LOGW("nerva", "Checksum errato, pacchetto scartato");
+        }
+        b.erase(b.begin(), b.begin() + len);
+      }
+      return id(frame_validi);
+
+  # ---- Sensori esposti a Home Assistant (valori pubblicati dal ricevitore) ----
+  - platform: template
+    id: nerva_soc
+    name: "Carica batteria"
+    device_class: battery
+    unit_of_measurement: "%"
+    state_class: measurement
+    accuracy_decimals: 0
+    update_interval: never
+    filters:
+      - delta: 0.5
+
+  - platform: template
+    id: nerva_soh
+    name: "Stato di salute batteria (SOH)"
+    unit_of_measurement: "%"
+    state_class: measurement
+    accuracy_decimals: 0
+    update_interval: never
+    filters:
+      - delta: 0.5
+
+  - platform: template
+    id: nerva_corrente
+    name: "Corrente batteria"
+    device_class: current
+    unit_of_measurement: "A"
+    state_class: measurement
+    accuracy_decimals: 1
+    update_interval: never
+    filters:
+      - delta: 0.2
+
+  - platform: template
+    id: nerva_lim_carica
+    name: "Limite corrente di carica (BMS)"
+    device_class: current
+    unit_of_measurement: "A"
+    state_class: measurement
+    accuracy_decimals: 1
+    update_interval: never
+    filters:
+      - delta: 0.1
+
+  - platform: template
+    id: nerva_lim_scarica
+    name: "Limite corrente di scarica (BMS)"
+    device_class: current
+    unit_of_measurement: "A"
+    state_class: measurement
+    accuracy_decimals: 1
+    update_interval: never
+    filters:
+      - delta: 0.1
+
+  - platform: template
+    id: nerva_km_totali
+    name: "Chilometraggio totale"
+    device_class: distance
+    unit_of_measurement: "km"
+    state_class: total_increasing
+    accuracy_decimals: 1
+    update_interval: never
+    filters:
+      - delta: 0.05
+
+  - platform: template
+    id: nerva_autonomia
+    name: "Autonomia stimata"
+    device_class: distance
+    unit_of_measurement: "km"
+    state_class: measurement
+    accuracy_decimals: 1
+    update_interval: never
+    filters:
+      - delta: 0.5
+
+  - platform: template
+    id: nerva_velocita
+    name: "Velocità"
+    device_class: speed
+    unit_of_measurement: "km/h"
+    state_class: measurement
+    accuracy_decimals: 0
+    update_interval: never
+
+  - platform: template
+    id: nerva_potenza
+    name: "Potenza motore"
+    device_class: power
+    unit_of_measurement: "kW"
+    state_class: measurement
+    accuracy_decimals: 1
+    update_interval: never
+    filters:
+      - delta: 0.1
+
+  - platform: template
+    id: nerva_consumo_20km
+    name: "Consumo ultimi 20 km"
+    unit_of_measurement: "kWh"
+    state_class: measurement
+    accuracy_decimals: 1
+    update_interval: never
+    filters:
+      - delta: 0.1
+
+  - platform: template
+    id: nerva_consumo_medio
+    name: "Consumo medio"
+    unit_of_measurement: "kWh"
+    state_class: measurement
+    accuracy_decimals: 1
+    update_interval: never
+    filters:
+      - delta: 0.1
+
+  - platform: template
+    id: nerva_t_batteria
+    name: "Temperatura batteria"
+    device_class: temperature
+    unit_of_measurement: "°C"
+    state_class: measurement
+    accuracy_decimals: 0
+    update_interval: never
+    filters:
+      - delta: 0.5
+
+  - platform: template
+    id: nerva_t_mcu
+    name: "Temperatura MCU"
+    device_class: temperature
+    unit_of_measurement: "°C"
+    state_class: measurement
+    accuracy_decimals: 0
+    update_interval: never
+    filters:
+      - delta: 0.5
+
+  - platform: template
+    id: nerva_t_motore
+    name: "Temperatura motore"
+    device_class: temperature
+    unit_of_measurement: "°C"
+    state_class: measurement
+    accuracy_decimals: 0
+    update_interval: never
+    filters:
+      - delta: 0.5
+
+  - platform: template
+    id: nerva_t_vcu
+    name: "Temperatura VCU"
+    device_class: temperature
+    unit_of_measurement: "°C"
+    state_class: measurement
+    accuracy_decimals: 0
+    update_interval: never
+    filters:
+      - delta: 0.5
+
+  - platform: template
+    id: nerva_t_veicolo
+    name: "Temperatura veicolo"
+    device_class: temperature
+    unit_of_measurement: "°C"
+    state_class: measurement
+    accuracy_decimals: 0
+    update_interval: never
+    filters:
+      - delta: 0.5
