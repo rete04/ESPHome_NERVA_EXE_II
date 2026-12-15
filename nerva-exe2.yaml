@@ -1,9 +1,11 @@
 # Nerva Exe II -> Home Assistant (ESP32 + ESPHome)
-# Protocollo ricavato dal codice dell'app Nerva (uni.UNIACBAD57) e dai log BLE.
+# Protocollo ricavato osservando il traffico BLE tra l'app e lo scooter (vedi README.md).
 #
-# Da aggiungere in secrets.yaml:
-#   nerva_vin: "IL_TUO_VIN_DI_17_CARATTERI"
-#   nerva_passkey: 123456        # password Bluetooth di 6 cifre dello scooter (PIN di abbinamento)
+# Prima di compilare crea secrets.yaml (vedi secrets.example.yaml) con:
+#   wifi_ssid, wifi_password, api_key,
+#   nerva_mac      MAC BLE dello scooter, es. "AA:BB:CC:DD:EE:FF"
+#   nerva_vin      VIN dello scooter, 17 caratteri
+#   nerva_passkey  password Bluetooth di 6 cifre (PIN di abbinamento)
 #
 # L'app interroga lo scooter ogni 6 secondi con un pacchetto da 30 byte:
 #   53 5A 48 59 01 | 1E | 00 00 00 | 46 | VIN (17 caratteri ASCII) | 01 02 | CRC
@@ -11,6 +13,7 @@
 # e lo scooter risponde con un pacchetto di stato da 139 byte (tipo 0x02).
 
 substitutions:
+  mac: !secret nerva_mac
   vin: !secret nerva_vin
   # Caratteristica di scrittura: FFF2 (confermata dalla tabella GATT nel bug report:
   # servizio FFF0 con FFF1 = lettura+notifica e FFF2 = lettura+scrittura).
@@ -22,7 +25,7 @@ esphome:
   # Versione del progetto: compare nel log all'avvio e in Home Assistant (info dispositivo),
   # così si capisce subito quale versione del file è installata.
   project:
-    name: "marco.nerva_exe2"
+    name: "community.nerva_exe2_ble"
     version: "1.5"
   on_boot:
     priority: 600
@@ -35,19 +38,18 @@ esp32:
     type: esp-idf
 
 logger:
-  level: VERBOSE   # il livello globale deve essere almeno quanto il più dettagliato dei singoli
-  logs:
-    # Dettaglio della connessione BLE (servizi, notifiche, scritture, sicurezza)
-    esp32_ble_client: VERBOSE
-    ble_client: VERBOSE
-    ble_sensor: VERBOSE
-    # Il resto resta a DEBUG per non riempire il log
-    esp32_ble: DEBUG
-    esp32_ble_tracker: DEBUG
-    api: DEBUG
-    wifi: DEBUG
-    mdns: DEBUG
-    sensor: DEBUG
+  level: DEBUG
+  # Per diagnosticare la connessione BLE imposta level: VERBOSE e decommenta:
+  # logs:
+  #   esp32_ble_client: VERBOSE
+  #   ble_client: VERBOSE
+  #   ble_sensor: VERBOSE
+  #   esp32_ble: DEBUG
+  #   esp32_ble_tracker: DEBUG
+  #   api: DEBUG
+  #   wifi: DEBUG
+  #   mdns: DEBUG
+  #   sensor: DEBUG
 
 api:
   encryption:
@@ -60,12 +62,7 @@ ota:
 wifi:
   ssid: !secret wifi_ssid
   password: !secret wifi_password
-  manual_ip:
-    static_ip: 192.168.1.47
-    gateway: 192.168.1.1
-    subnet: 255.255.255.0
-    dns1: 192.168.1.1
-    dns2: 8.8.8.8
+
 
 esp32_ble:
   # Lo scooter chiede subito la sicurezza (Security Request) e l'abbinamento richiede
@@ -76,7 +73,7 @@ esp32_ble:
 esp32_ble_tracker:
 
 ble_client:
-  - mac_address: "C0:D6:3C:59:B2:61"
+  - mac_address: "${mac}"
     id: nerva
     on_passkey_request:
       then:
@@ -92,7 +89,8 @@ ble_client:
         # Lo scooter non chiede più la sicurezza dopo il primo abbinamento: la avvia l'ESP32
         - delay: 1s
         - lambda: |-
-            esp_bd_addr_t bda = {0xC0, 0xD6, 0x3C, 0x59, 0xB2, 0x61};
+            esp_bd_addr_t bda;
+            sscanf("${mac}", "%hhx:%hhx:%hhx:%hhx:%hhx:%hhx", &bda[0], &bda[1], &bda[2], &bda[3], &bda[4], &bda[5]);
             esp_err_t r = esp_ble_set_encryption(bda, ESP_BLE_SEC_ENCRYPT_MITM);
             id(last_enc_ms) = millis();
             ESP_LOGI("nerva", "Cifratura automatica alla connessione -> %d", (int) r);
@@ -130,7 +128,8 @@ interval:
             - lambda: |-
                 uint32_t now = millis();
                 if (now - id(last_rx_ms) > 20000 && now - id(last_enc_ms) > 20000) {
-                  esp_bd_addr_t bda = {0xC0, 0xD6, 0x3C, 0x59, 0xB2, 0x61};
+                  esp_bd_addr_t bda;
+                  sscanf("${mac}", "%hhx:%hhx:%hhx:%hhx:%hhx:%hhx", &bda[0], &bda[1], &bda[2], &bda[3], &bda[4], &bda[5]);
                   esp_err_t r = esp_ble_set_encryption(bda, ESP_BLE_SEC_ENCRYPT_MITM);
                   id(last_enc_ms) = now;
                   ESP_LOGI("nerva", "Nessun dato da 20 s: richiedo la cifratura -> %d", (int) r);
@@ -160,7 +159,8 @@ button:
     entity_category: diagnostic
     on_press:
       - lambda: |-
-          esp_bd_addr_t bda = {0xC0, 0xD6, 0x3C, 0x59, 0xB2, 0x61};
+          esp_bd_addr_t bda;
+          sscanf("${mac}", "%hhx:%hhx:%hhx:%hhx:%hhx:%hhx", &bda[0], &bda[1], &bda[2], &bda[3], &bda[4], &bda[5]);
           esp_err_t r = esp_ble_set_encryption(bda, ESP_BLE_SEC_ENCRYPT_MITM);
           ESP_LOGI("nerva", "esp_ble_set_encryption -> %d", (int) r);
   # Cancella dall'ESP32 le chiavi dell'abbinamento con lo scooter.

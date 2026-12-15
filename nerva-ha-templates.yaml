@@ -1,0 +1,148 @@
+# Nerva Exe II - entità "di riserva" per Home Assistant
+#
+# Quando l'ESP32 è spento o fuori dalla rete, Home Assistant segna come "non disponibili"
+# tutte le sue entità: il firmware non può impedirlo. Queste entità template leggono quelle
+# dell'ESP32 e, se non sono disponibili, restituiscono sempre un valore valido
+# (0 per i numeri, "off" per i binari), senza mai diventare "non disponibile".
+#
+# Come usarle: copia il contenuto sotto la sezione `template:` di configuration.yaml
+# (se hai già `template:`, aggiungi solo le voci) oppure salva il file come
+# /config/packages/nerva.yaml con i packages attivi. Poi ricarica i template o riavvia.
+#
+# Gli ID sorgente (sensor.nerva_exe_ii_...) dipendono dai nomi delle entità ESPHome:
+# controllali in Impostazioni > Dispositivi e servizi > Entità e correggili se diversi.
+#
+# Nota: con il fallback a 0 i grafici e le statistiche registrano 0 quando l'ESP32 è spento
+# (per esempio carica 0 %). Per il chilometraggio totale invece mantengo l'ultimo valore
+# noto, perché un ritorno a 0 verrebbe letto da Home Assistant come azzeramento del contatore.
+
+template:
+  - sensor:
+      - name: "Nerva carica batteria"
+        unique_id: nerva_carica_batteria
+        unit_of_measurement: "%"
+        device_class: battery
+        state_class: measurement
+        availability: "{{ true }}"
+        state: "{{ states('sensor.nerva_exe_ii_carica_batteria') | float(0) | round(0) | int }}"
+      - name: "Nerva stato di salute batteria"
+        unique_id: nerva_stato_di_salute_batteria_soh
+        unit_of_measurement: "%"
+        state_class: measurement
+        availability: "{{ true }}"
+        state: "{{ states('sensor.nerva_exe_ii_stato_di_salute_batteria_soh') | float(0) | round(0) | int }}"
+      - name: "Nerva corrente batteria"
+        unique_id: nerva_corrente_batteria
+        unit_of_measurement: "A"
+        device_class: current
+        state_class: measurement
+        availability: "{{ true }}"
+        state: "{{ states('sensor.nerva_exe_ii_corrente_batteria') | float(0) | round(1) }}"
+      - name: "Nerva limite corrente di carica"
+        unique_id: nerva_limite_corrente_di_carica_bms
+        unit_of_measurement: "A"
+        device_class: current
+        state_class: measurement
+        availability: "{{ true }}"
+        state: "{{ states('sensor.nerva_exe_ii_limite_corrente_di_carica_bms') | float(0) | round(1) }}"
+      - name: "Nerva limite corrente di scarica"
+        unique_id: nerva_limite_corrente_di_scarica_bms
+        unit_of_measurement: "A"
+        device_class: current
+        state_class: measurement
+        availability: "{{ true }}"
+        state: "{{ states('sensor.nerva_exe_ii_limite_corrente_di_scarica_bms') | float(0) | round(1) }}"
+      - name: "Nerva chilometraggio totale"
+        unique_id: nerva_chilometraggio_totale
+        unit_of_measurement: "km"
+        device_class: distance
+        state_class: total_increasing
+        availability: "{{ true }}"
+        state: >-
+          {% set v = states('sensor.nerva_exe_ii_chilometraggio_totale') %}
+          {{ (v | float(0) if v | is_number else this.state | float(0)) | round(1) }}
+      - name: "Nerva autonomia stimata"
+        unique_id: nerva_autonomia_stimata
+        unit_of_measurement: "km"
+        device_class: distance
+        state_class: measurement
+        availability: "{{ true }}"
+        state: "{{ states('sensor.nerva_exe_ii_autonomia_stimata') | float(0) | round(1) }}"
+      - name: "Nerva velocità"
+        unique_id: nerva_velocita
+        unit_of_measurement: "km/h"
+        device_class: speed
+        state_class: measurement
+        availability: "{{ true }}"
+        state: "{{ states('sensor.nerva_exe_ii_velocita') | float(0) | round(0) | int }}"
+      - name: "Nerva potenza motore"
+        unique_id: nerva_potenza_motore
+        unit_of_measurement: "kW"
+        device_class: power
+        state_class: measurement
+        availability: "{{ true }}"
+        state: "{{ states('sensor.nerva_exe_ii_potenza_motore') | float(0) | round(1) }}"
+      - name: "Nerva consumo ultimi 20 km"
+        unique_id: nerva_consumo_ultimi_20_km
+        unit_of_measurement: "kWh"
+        state_class: measurement
+        availability: "{{ true }}"
+        state: "{{ states('sensor.nerva_exe_ii_consumo_ultimi_20_km') | float(0) | round(1) }}"
+      - name: "Nerva consumo medio"
+        unique_id: nerva_consumo_medio
+        unit_of_measurement: "kWh"
+        state_class: measurement
+        availability: "{{ true }}"
+        state: "{{ states('sensor.nerva_exe_ii_consumo_medio') | float(0) | round(1) }}"
+      - name: "Nerva temperatura batteria"
+        unique_id: nerva_temperatura_batteria
+        unit_of_measurement: "°C"
+        device_class: temperature
+        state_class: measurement
+        availability: "{{ true }}"
+        state: "{{ states('sensor.nerva_exe_ii_temperatura_batteria') | float(0) | round(0) | int }}"
+      - name: "Nerva temperatura MCU"
+        unique_id: nerva_temperatura_mcu
+        unit_of_measurement: "°C"
+        device_class: temperature
+        state_class: measurement
+        availability: "{{ true }}"
+        state: "{{ states('sensor.nerva_exe_ii_temperatura_mcu') | float(0) | round(0) | int }}"
+      - name: "Nerva temperatura motore"
+        unique_id: nerva_temperatura_motore
+        unit_of_measurement: "°C"
+        device_class: temperature
+        state_class: measurement
+        availability: "{{ true }}"
+        state: "{{ states('sensor.nerva_exe_ii_temperatura_motore') | float(0) | round(0) | int }}"
+      - name: "Nerva temperatura VCU"
+        unique_id: nerva_temperatura_vcu
+        unit_of_measurement: "°C"
+        device_class: temperature
+        state_class: measurement
+        availability: "{{ true }}"
+        state: "{{ states('sensor.nerva_exe_ii_temperatura_vcu') | float(0) | round(0) | int }}"
+      - name: "Nerva temperatura veicolo"
+        unique_id: nerva_temperatura_veicolo
+        unit_of_measurement: "°C"
+        device_class: temperature
+        state_class: measurement
+        availability: "{{ true }}"
+        state: "{{ states('sensor.nerva_exe_ii_temperatura_veicolo') | float(0) | round(0) | int }}"
+
+  - binary_sensor:
+      - name: "Nerva in carica"
+        unique_id: nerva_in_carica
+        device_class: battery_charging
+        availability: "{{ true }}"
+        state: "{{ is_state('binary_sensor.nerva_exe_ii_in_carica', 'on') }}"
+      - name: "Nerva guasto"
+        unique_id: nerva_guasto
+        device_class: problem
+        availability: "{{ true }}"
+        state: "{{ is_state('binary_sensor.nerva_exe_ii_guasto', 'on') }}"
+      - name: "Nerva connesso allo scooter"
+        unique_id: nerva_connesso
+        device_class: connectivity
+        availability: "{{ true }}"
+        state: "{{ is_state('binary_sensor.nerva_exe_ii_connesso', 'on') }}"
