@@ -1,6 +1,6 @@
 # Nerva Exe II → Home Assistant (ESP32 + ESPHome)
 
-[Italiano](README.md) | **English**
+[Italiano](README.it.md) | **English**
 
 Reads the data of the **Nerva Exe II** electric scooter over Bluetooth Low Energy (battery level, current, temperatures, mileage, range, consumption, charging state and faults) and publishes it to **Home Assistant** using an **ESP32** running **ESPHome**.
 
